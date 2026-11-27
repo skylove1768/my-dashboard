@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSV 좌표 지도 시각화</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;background:#f2f5f9;color:#15243d}
+header{background:#142940;color:white;padding:20px 26px}header h1{font-size:22px;margin:0 0 5px}header small{color:#b4cadc}
+.layout{display:grid;grid-template-columns:330px 1fr;gap:16px;padding:16px;height:calc(100vh - 85px);min-height:540px}
+.panel,.mapbox{background:white;border-radius:15px;box-shadow:0 3px 20px #1b32400c;overflow:hidden}
+.panel{padding:20px;overflow-y:auto}
+label{display:block;font-size:13px;font-weight:700;margin:16px 0 7px}
+input,select,button{width:100%;padding:11px;border:1px solid #d2dce7;border-radius:9px;font:inherit}
+input[type=file]{font-size:12px}button{border:0;background:#047d86;color:white;font-weight:700;cursor:pointer;margin-top:12px}
+button:hover{background:#02636b}button:disabled{opacity:.5;cursor:default}
+.stats{display:flex;gap:8px;margin-top:18px}.stat{background:#f0f6f7;border-radius:10px;flex:1;text-align:center;padding:13px 3px}.stat b{display:block;font-size:21px;color:#087a83}.stat small{font-size:11px;color:#536579}
+#status{font-size:12px;line-height:1.5;color:#536579;margin-top:13px;white-space:pre-wrap}
+#map{height:100%;width:100%;background:#dde8ee}
+.note{font-size:12px;line-height:1.6;color:#637588}.sample{font-size:12px;background:#f5f8fa;padding:12px;border-radius:9px;white-space:pre-wrap}
+.popup{max-width:250px;max-height:220px;overflow:auto}.popup div{margin-bottom:4px;overflow-wrap:anywhere}
+@media(max-width:750px){.layout{height:auto;grid-template-columns:1fr}.mapbox{height:62vh;min-height:430px}}
+</style>
+</head>
+<body>
+<header><h1>CSV 좌표 지도 시각화</h1><small>위도와 경도를 불러와 지도에 마커로 표시합니다.</small></header>
+<main class="layout">
+<aside class="panel">
+<strong>1. 데이터 업로드</strong>
+<label for="csv">CSV 파일 선택</label><input type="file" id="csv" accept=".csv,text/csv">
+<p class="note">한글 CSV(UTF-8, CP949/EUC-KR)를 지원합니다. 데이터는 브라우저 안에서만 처리됩니다.</p>
+<label for="lat">2. 위도 컬럼</label><select id="lat" disabled><option>파일을 먼저 선택하세요</option></select>
+<label for="lon">3. 경도 컬럼</label><select id="lon" disabled><option>파일을 먼저 선택하세요</option></select>
+<label for="name">4. 표시 이름 컬럼 (선택)</label><select id="name" disabled><option>파일을 먼저 선택하세요</option></select>
+<button id="draw" disabled>지도에 좌표 표시</button>
+<button id="clear" style="background:#e5edf3;color:#254256">지도 초기화</button>
+<div class="stats"><div class="stat"><b id="total">0</b><small>전체 행</small></div><div class="stat"><b id="valid">0</b><small>표시 좌표</small></div><div class="stat"><b id="invalid">0</b><small>오류 행</small></div></div>
+<p id="status">CSV 파일을 선택하면 컬럼을 자동 탐색합니다.</p>
+<div class="sample">예시 CSV
+이름,위도,경도
+서울시청,37.5663,126.9779
+부산시청,35.1796,129.0756</div>
+</aside>
+<section class="mapbox"><div id="map" aria-label="위치 지도"></div></section>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const map=L.map("map").setView([36.35,127.8],7);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{
+ attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+ maxZoom:19
+}).addTo(map);
+const layer=L.featureGroup().addTo(map);
+const el=id=>document.getElementById(id);
+let rows=[],headers=[];
+function parseCSV(s){
+ s=s.replace(/^\uFEFF/,"");
+ const out=[];let row=[],cell="",quoted=false;
+ for(let i=0;i<s.length;i++){const c=s[i];
+  if(quoted){
+   if(c==='"'&&s[i+1]==='"'){cell+='"';i++;}
+   else if(c==='"')quoted=false;else cell+=c;
+  }else if(c==='"'&&cell==="")quoted=true;
+  else if(c===","){row.push(cell);cell="";}
+  else if(c==="\n"||c==="\r"){if(c==="\r"&&s[i+1]==="\n")i++;
+    row.push(cell);if(row.some(x=>x.trim()!==""))out.push(row);row=[];cell="";
+  }else cell+=c;
+ }
+ row.push(cell);if(row.some(x=>x.trim()!==""))out.push(row);
+ return out;
+}
+function detectEncoding(buffer){
+ const bytes=new Uint8Array(buffer);
+ if(bytes.length>=3&&bytes[0]===239&&bytes[1]===187&&bytes[2]===191)return "utf-8";
+ try{return new TextDecoder("utf-8",{fatal:true}).decode(bytes), "utf-8"}catch{return "euc-kr"}
+}
+function options(id,withNone=false){
+ el(id).innerHTML="";
+ if(withNone)el(id).add(new Option("행 번호 사용",""));
+ headers.forEach((h,i)=>el(id).add(new Option(h||"열 "+(i+1),String(i))));
+ el(id).disabled=false;
+}
+function guess(regex,fallback){const i=headers.findIndex(h=>regex.test(h.replace(/\s/g,"").toLowerCase()));return i<0?fallback:i}
+function update(a=0,b=0,c=0,msg=""){el("total").textContent=a;el("valid").textContent=b;el("invalid").textContent=c;el("status").textContent=msg}
+el("csv").addEventListener("change",async e=>{
+ layer.clearLayers();rows=[];headers=[];el("draw").disabled=true;
+ const file=e.target.files[0];if(!file)return;
+ try{
+  const buffer=await file.arrayBuffer(),encoding=detectEncoding(buffer);
+  const parsed=parseCSV(new TextDecoder(encoding).decode(buffer));
+  if(parsed.length<2)throw Error("헤더와 데이터 행이 포함된 CSV가 필요합니다.");
+  headers=parsed[0].map((v,i)=>v.trim()||"열 "+(i+1));
+  rows=parsed.slice(1).map(r=>{const obj={};headers.forEach((h,i)=>obj[h]=r[i]??"");return obj});
+  options("lat");options("lon");options("name",true);
+  el("lat").value=String(guess(/^(위도|latitude|lat|y좌표|ycoord|y_coordinate)$/,0));
+  el("lon").value=String(guess(/^(경도|longitude|long|lng|lon|x좌표|xcoord|x_coordinate)$/,Math.min(1,headers.length-1)));
+  const ni=guess(/^(이름|명칭|장소|장소명|지역|지역명|name|title|address|주소)$/, -1);
+  el("name").value=ni<0?"":String(ni);
+  el("draw").disabled=false;update(rows.length,0,0,file.name+" · "+encoding.toUpperCase()+" 로딩 완료\n컬럼을 확인한 뒤 좌표 표시 버튼을 누르세요.");
+ }catch(err){update(0,0,0,"오류: "+err.message)}
+});
+function escapeHTML(str){return String(str).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+el("draw").addEventListener("click",()=>{
+ layer.clearLayers();let good=0,bad=0;const li=headers[Number(el("lat").value)],lo=headers[Number(el("lon").value)];
+ if(li===lo){update(rows.length,0,rows.length,"위도와 경도는 서로 다른 컬럼이어야 합니다.");return}
+ const selectedName=el("name").value===""?null:headers[Number(el("name").value)];
+ rows.forEach((r,i)=>{
+  const lat=Number(String(r[li]??"").trim()),lon=Number(String(r[lo]??"").trim());
+  if(!String(r[li]??"").trim()||!String(r[lo]??"").trim()||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180){bad++;return}
+  const title=selectedName&&r[selectedName]?r[selectedName]:"위치 "+(i+1);
+  const details=Object.entries(r).filter(([k,v])=>String(v).trim()).map(([k,v])=>"<div><b>"+escapeHTML(k)+"</b>: "+escapeHTML(v)+"</div>").join("");
+  L.marker([lat,lon]).bindPopup("<div class='popup'><strong>"+escapeHTML(title)+"</strong><hr>"+details+"</div>").addTo(layer);good++;
+ });
+ if(good)map.fitBounds(layer.getBounds().pad(.14),{maxZoom:14});
+ update(rows.length,good,bad,good?good+"개 마커가 표시되었습니다. 마커를 클릭하면 해당 행의 정보를 볼 수 있습니다.":"유효한 좌표가 없습니다. 컬럼과 좌표 범위를 확인하세요.");
+});
+el("clear").addEventListener("click",()=>{layer.clearLayers();map.setView([36.35,127.8],7);update(rows.length,0,0,"지도를 초기화했습니다.")});
+</script>
+</body>
+</html>
